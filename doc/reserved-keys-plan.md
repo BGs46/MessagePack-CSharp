@@ -132,6 +132,23 @@ public class Contact
 }
 ```
 
+### Contractless types
+
+Types without `[MessagePackObject]` that are serialized by `ContractlessStandardResolver` are supported. The contractless resolvers use member names as string keys, so a reservation is a member name:
+
+```csharp
+[ReservedKey("Fax", Reason = "string Fax - removed, 2026-12")]
+public class LegacyContact
+{
+    public string Name { get; set; }
+    public string Fax { get; set; }   // error MsgPack019: member key "Fax" is reserved on 'LegacyContact'
+}
+```
+
+- The analyzer checks public member names, because it can't know which resolver will be used.
+- The runtime check also covers private members when `DynamicContractlessObjectResolverAllowPrivate` is used.
+- A member that hides another with `new` is serialized under a qualified key (`Declaring.Type.Name`). A reservation matches the exact key string.
+
 ### Inheritance
 
 ```csharp
@@ -252,7 +269,7 @@ Coding can start in parallel, but open the PR only after the proposal is agreed.
 - Check inside `AddEmittableMemberOrIgnore` (line 1470). Every key path goes through it:
   - explicit `[Key]`,
   - `keyAsPropertyName` and forced map mode,
-  - contractless member names,
+  - contractless member names (the contractless resolvers pass `forceStringKey: true`, so the key is the member name, or `Declaring.Type.Name` for a member hidden with `new`),
   - `[DataMember]` Order and Name.
 - On reuse, throw `MessagePackDynamicObjectResolverException` naming the key space ("member key 3"), the member, the key and the reason. This goes next to the existing "key is duplicated" exception (line 1491).
 - Run the check after the existing rule that quietly skips override properties, so an override doesn't cause a false error.
@@ -285,6 +302,10 @@ These checks run once, when a type's formatter is built, so serialization itself
   - explicit `[Key]` on properties (about lines 1035–1059, next to the `KeysMustBeUnique` check),
   - explicit `[Key]` on fields (about lines 1168–1192).
 - Report `MsgPack019` on the member's identifier, following the existing diagnostics.
+- **Contractless types.** Today the analyzer never looks at types without `[MessagePackObject]` or `[DataContract]`. Add a check for such types when they carry `[ReservedKey]`:
+  - compare string reservations with the names contractless serialization would use (public instance properties and fields, including inherited ones, minus `[IgnoreMember]`, `[IgnoreDataMember]` and `[NonSerialized]`),
+  - compare int reservations with any `[Key]` values on the type, because a plain base class may contribute keyed members to derived types.
+  - Don't report `MsgPack020` for these types. A plain base class may hold reservations only for its derived types.
 - Check union keys in `CollectUnion` (line 394) and `CollectGenericUnion` (line 433), reporting on the offending `[Union]` attribute. These would be the first union-key diagnostics; today even duplicate union keys are only caught at runtime.
 - Diagnostics are reported only when the analyzer runs. The source generator passes `null` for `reportDiagnostic` on purpose (line 226), so the analyzer error is what fails the build. `KeysMustBeUnique` already works this way.
 
@@ -305,6 +326,7 @@ Expect `MsgPack019` for:
 - a key reserved on a base class and used in a derived class,
 - a reservation added while the old member is still present,
 - a record primary constructor using `[property: Key(n)]`,
+- a reserved name used by a public member of a contractless type (no `[MessagePackObject]`), including an inherited member,
 - reuse of a union key and of a generic union key.
 
 Expect `MsgPack020` for:
@@ -318,7 +340,8 @@ Expect **no** diagnostic for:
 
 - a valid reservation,
 - `[ReservedKey]` on a plain abstract base class without `[MessagePackObject]`,
-- `[ReservedKey]` on a union base that declares its own keyed members.
+- `[ReservedKey]` on a union base that declares its own keyed members,
+- a reserved name on a contractless type whose matching member has `[IgnoreMember]`, or is private.
 
 Also check:
 
@@ -330,6 +353,7 @@ Also check:
 
 - Force `DynamicObjectResolver.Instance`, `DynamicContractlessObjectResolver.Instance` and `DynamicUnionResolver.Instance` explicitly. `StandardResolver` tries source-generated formatters first, which would hide the runtime path.
 - Reuse must throw for: int keys, string keys, `[DataMember(Order)]`, contractless names, inherited reservations and unions.
+- Contractless: a private member with a reserved name must throw with `DynamicContractlessObjectResolverAllowPrivate`, and must not throw with `DynamicContractlessObjectResolver`, which ignores private members.
 - Types with valid reservations must produce exactly the same bytes as today, with old records still readable and `nil` at reserved positions.
 - If analyzers run in that project, wrap the deliberately invalid types in `#pragma warning disable MsgPack019`. There's precedent at `tests/MessagePack.SourceGenerator.ExecutionTests/InaccessibleFormatter.cs:12`.
 
@@ -372,4 +396,5 @@ Use one PR with separate commits for attributes, runtime checks, analyzer, tests
 1. Are `ReservedKey` and `ReservedUnionKey` acceptable names?
 2. Should reuse be a new ID (`MsgPack019`), or another descriptor under `MsgPack005` like `KeysMustBeUnique`? A new ID gives it its own docs page and suppression.
 3. Which version should it target: 4.x, or a later major?
-4. Should contractless types honor `[ReservedKey]`? It comes for free on the runtime path, because all key paths share `AddEmittableMemberOrIgnore`.
+
+Contractless support is decided, not an open question. See "Contractless types" under Examples.

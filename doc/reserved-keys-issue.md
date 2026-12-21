@@ -80,6 +80,7 @@ Behavior:
   - `MsgPack019` (error): a member key or union key reuses a reserved key, including one reserved on a base class.
   - `MsgPack020` (warning): the reservation probably doesn't do what was intended. This covers a key reserved twice, a key type that doesn't match the type's mode, `[ReservedUnionKey]` without any `[Union]`, and `[ReservedKey]` on a union base that declares no keyed members of its own. That last case comes with a code fix to `[ReservedUnionKey]`.
 - **Runtime:** `DynamicObjectResolver` and `DynamicUnionResolver` throw when they build a formatter that reuses a reserved key. This covers projects where the analyzer doesn't run (VB, F#, suppressed warnings) and every key path: `[Key]`, `keyAsPropertyName`, `[DataMember]`, and contractless names.
+- **Contractless types are supported.** On a type without `[MessagePackObject]` that's serialized by `ContractlessStandardResolver`, keys are member names, so `[ReservedKey("Fax")]` reserves the name `Fax`. The analyzer checks public member names. The runtime check also covers private members when the `AllowPrivate` contractless resolver is used.
 - **Messages name the key space** ("member key 3", "union key 1"). An abstract union base class can have both kinds of key, so this matters.
 - **Classes and structs only for `[ReservedKey]`.** Member keys never belong to interfaces. Also, at runtime, attributes on an interface aren't visible on implementing classes, so the analyzer and the runtime check would disagree.
 
@@ -92,6 +93,5 @@ Questions:
 1. Are `ReservedKey` and `ReservedUnionKey` acceptable names?
 2. Should reuse get new IDs (`MsgPack019`/`MsgPack020`), or be another descriptor under `MsgPack005` like `KeysMustBeUnique`? Separate IDs would get their own docs page and could be suppressed separately.
 3. Which version should this target, given that 4.0 is in release candidate?
-4. Should contractless types honor `[ReservedKey]`? It comes for free on the runtime path, because every key path goes through the same check.
 
 I'd like to implement this: attributes, runtime checks, analyzer and code fix, tests, and docs. A detailed implementation plan that points at the code that changes is here: https://github.com/BGs46/MessagePack-CSharp/blob/claude/custom-callbacks-understanding-by11id/doc/reserved-keys-plan.md
