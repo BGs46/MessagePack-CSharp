@@ -19,9 +19,24 @@ We checked what happens today when key 1 is reused for `int NewCounter` and olde
 
 The last row is the worst outcome: wrong data with no error.
 
+Union keys behave the same way: if key 1 is removed and later reused for another subtype, old records load as the new subtype.
+
+### Enums
+
+Enums have the same problem, and which part of the member is risky depends on the formatter. We checked `Order { Id = 42, Status = Cancelled }` where `Cancelled = 3`:
+
+| Change | Number mode (default) | Name mode (`DynamicEnumAsStringResolver`) |
+|---|---|---|
+| v1 writes | `[42,3]` | `[42,"Cancelled"]` |
+| v2: `Cancelled` removed | Reads `Status = 3` (no name). A re-save writes `[42,3]` again, so the value survives. | Throws `ArgumentException: Requested value 'Cancelled' was not found.` |
+| v3: 3 reused as `Refunded = 3` | **No error: `Status = Refunded`** | Still throws |
+| v4: name reused as `Cancelled = 7` | Reads `Status = 3`, which is harmless | **No error: `Status = Cancelled` (7)** |
+
+Number mode is the same with `GenericEnumFormatter` (used by `StandardResolver`), `DynamicEnumResolver` and source-generated enum formatters. So reusing a number is the silent failure in number mode, and reusing a name is the silent failure in name mode.
+
 ## Decision
 
-Implement **key reservation only**. A removed member's key is reserved permanently, and reusing it is a compile-time error, with a runtime check as a fallback. Protobuf's `reserved` works the same way.
+Implement **reservation only**. A removed member's key, a removed union key and a removed enum value or name are reserved permanently. Reusing one is a compile-time error, with a runtime check as a fallback. Protobuf's `reserved` works the same way, for message fields and for enum values.
 
 Keeping a reservation costs nothing, so a key never needs to be freed. Teams never need to find out whether a key is still used in stored data before reusing it, because the answer is always "don't reuse it".
 
@@ -30,6 +45,7 @@ Keeping a reservation costs nothing, so a key never needs to be freed. Teams nev
 - **Seeing leftover data.** This means detecting at runtime that stored records still contain a value under a reserved key. It's only needed for recovering values before a re-save drops them (the library keeps no unknown data), proving a purge, or finding services that still write the old contract. If needed later, it can be added on top of `[ReservedKey]` without changing the API.
 - **Forgetting to reserve.** The protection only exists if someone adds the attribute when deleting a member. Closing this needs a checked-in contract baseline file, similar to `PublicAPI.Shipped.txt`.
 - **Changing an existing key's type, or adding a non-nullable member at a position that used to be empty.** A contract baseline would also catch these.
+- **Reading removed enum names in name mode.** Today that throws. Reservation prevents reuse, but doesn't make old names readable. Mapping a reserved name to a fallback value could be added later.
 
 ## Proposed API
 
@@ -54,13 +70,29 @@ public sealed class ReservedUnionKeyAttribute : Attribute
     public int Key { get; }
     public string? Reason { get; set; }
 }
+
+[AttributeUsage(AttributeTargets.Enum, AllowMultiple = true, Inherited = false)]
+public sealed class ReservedEnumValueAttribute : Attribute
+{
+    public ReservedEnumValueAttribute(long value) { }
+    public ReservedEnumValueAttribute(string name) { }
+    public ReservedEnumValueAttribute(long value, string name) { }
+
+    public long? Value { get; }
+    public string? Name { get; }
+    public string? Reason { get; set; }
+}
 ```
 
-- **Two attributes:** an abstract union base class can also declare keyed members that its subtypes share. On such a class, `[ReservedKey(0)]` would be ambiguous: it could mean member key 0 or union key 0.
+- **Separate attributes for member keys and union keys:** an abstract union base class can also declare keyed members that its subtypes share. On such a class, `[ReservedKey(0)]` would be ambiguous: it could mean member key 0 or union key 0.
 - **`Inherited = true` on `ReservedKeyAttribute`:** all types in a class hierarchy share one key space, so a reservation on a base class applies to every derived type. The base class doesn't need `[MessagePackObject]`: a plain abstract base already contributes its keyed members to derived types (verified on both code paths), so it's a natural place for shared reservations.
 - **No interfaces for `ReservedKeyAttribute`:** member keys belong to classes and structs, never to interfaces. Allowing interfaces would also make the two code paths disagree: at runtime, attributes on an interface aren't visible on implementing classes even with `inherit: true` (verified), while the analyzer can see them easily. Limiting the targets to `Class | Struct` turns a misplaced reservation into a compile error (`CS0592`) instead of one that silently does nothing. Allowing more targets later is non-breaking, so starting narrow is the safe direction. To share reservations across types, use a common base class.
 - **`Inherited = false` on `ReservedUnionKeyAttribute`:** this matches `UnionAttribute`.
-- **`Reason` convention:** record the old type and name, where the data went, and the date. Once the member is deleted, this is the only record of it.
+- **A separate enum attribute:** enums have no member keys or union keys. They need a value and a name, and the value must fit any underlying type.
+- **One rule for enums:** no member may use a reserved value or a reserved name, whichever mode is used. The analyzer can't know which resolver wrote the stored data, so both are always checked. The `(value, name)` constructor reserves both in one attribute and is the recommended form.
+- **Enum names match the wire name:** a reserved name matches a member's CLR name and its `[EnumMember(Value = …)]` text. If the removed member had an `[EnumMember]` value, reserve that value, because it's what name mode wrote.
+- **`long` covers every underlying type.** For a `ulong` enum above `long.MaxValue`, write `unchecked((long)0xFFFF_FFFF_FFFF_FFFFUL)`. Values are compared as bit patterns of the underlying type.
+- **`[Flags]` enums:** a member also conflicts when it contains all the bits of a nonzero reserved value, such as `All = 7` when 4 is reserved. Writing `All` would set the reserved bit. A reserved 0 needs an exact match. record the old type and name, where the data went, and the date. Once the member is deleted, this is the only record of it.
 
 ## Examples
 
@@ -214,9 +246,77 @@ On an interface this mix-up can't happen, because `[ReservedKey]` is a compile e
 - `MsgPack020` warns when `[ReservedKey]` is on a union base that declares no keyed members of its own. In that case a member-key reservation is almost certainly a mistake. When the base does declare keyed members, as in the first snippet, a member-key reservation is plausible, so there's no warning.
 - A code fix changes `[ReservedKey(n)]` to `[ReservedUnionKey(n)]`, keeping `Reason`.
 
+### Enums
+
+v1:
+
+```csharp
+public enum OrderStatus
+{
+    Placed = 0,
+    Shipped = 1,
+    Delivered = 2,
+    Cancelled = 3,
+}
+```
+
+v2: delete the member and reserve both its number and its name.
+
+```csharp
+[ReservedEnumValue(3, "Cancelled", Reason = "Cancelled - replaced by OrderClosed, 2026-12")]
+public enum OrderStatus
+{
+    Placed = 0,
+    Shipped = 1,
+    Delivered = 2,
+}
+```
+
+v3, both mistakes reservation catches:
+
+```csharp
+[ReservedEnumValue(3, "Cancelled", Reason = "Cancelled - replaced by OrderClosed, 2026-12")]
+public enum OrderStatus
+{
+    Placed = 0,
+    Shipped = 1,
+    Delivered = 2,
+    Refunded = 3,    // error MsgPack019: Enum value 3 is reserved on 'OrderStatus' (...)
+    Cancelled = 7,   // error MsgPack019: Enum name 'Cancelled' is reserved on 'OrderStatus' (...)
+}
+```
+
+A wire name set with `[EnumMember]` is checked too:
+
+```csharp
+[ReservedEnumValue("cancelled")]
+public enum OrderStatus
+{
+    [EnumMember(Value = "cancelled")] Voided = 8,
+    // error MsgPack019: Enum name 'cancelled' is reserved on 'OrderStatus'
+}
+```
+
+`[Flags]` enums:
+
+```csharp
+[Flags]
+[ReservedEnumValue(4, "Archived")]
+public enum Permissions
+{
+    None = 0,
+    Read = 1,
+    Write = 2,
+    Pinned = 4,   // error MsgPack019: the reserved bit is reused
+    All = 7,      // error MsgPack019: writing All sets the reserved bit
+}
+```
+
+The enum check runs on every enum that carries the attribute, whether or not it's used by a `[MessagePackObject]`.
+
 ### Runtime check for projects without the analyzer
 
-The analyzers only run on C# (`[DiagnosticAnalyzer(LanguageNames.CSharp)]`), and their warnings can be suppressed. For VB, F# or suppressed projects, `DynamicObjectResolver` rejects a reused key when it builds the formatter:
+The analyzers only run on C# (`[DiagnosticAnalyzer(LanguageNames.CSharp)]`), and their warnings can be suppressed. For VB, F# or suppressed projects, the runtime formatters reject a reservation conflict when they build the formatter:
 
 ```
 MessagePackDynamicObjectResolverException: Member key 3 used by 'CustomerProfile.ReferralCount'
@@ -224,21 +324,26 @@ is reserved by [ReservedKey(3)] on 'CustomerProfile' (int LoyaltyPoints - moved 
 
 MessagePackDynamicUnionResolverException: Union key 1 used by [Union(1, typeof(OrderRefunded))]
 is reserved by [ReservedUnionKey(1)] on 'IOrderEvent' (OrderCancelled - replaced by OrderClosed, 2026-12).
+
+MessagePackSerializationException: Enum value 3 used by 'OrderStatus.Refunded'
+is reserved by [ReservedEnumValue(3, "Cancelled")] on 'OrderStatus' (Cancelled - replaced by OrderClosed, 2026-12).
 ```
 
 ## Diagnostics
 
 | ID | Severity | Meaning |
 |---|---|---|
-| `MsgPack019` | Error | A member key or union key reuses a reserved key, including one reserved on a base type. The message names the key space ("member key 3" or "union key 1"). |
+| `MsgPack019` | Error | A member key, union key, enum value or enum name reuses a reservation, including a key reserved on a base type. The message names what's reserved ("member key 3", "union key 1", "enum value 3", "enum name 'Cancelled'"). |
 | `MsgPack020` | Warning | The reservation probably doesn't do what was intended. See the list below. |
 
 `MsgPack020` covers these cases:
 
-- The same key is reserved twice on one type.
+- The same key, enum value or enum name is reserved twice on one type.
 - The key type doesn't match the type's mode, such as an int reservation on a string-key type.
 - `[ReservedUnionKey]` is on a type without any `[Union]` attributes.
 - `[ReservedKey]` is on a union base that declares no keyed members of its own. This one comes with a code fix to `[ReservedUnionKey]`.
+- A reserved enum value is outside the underlying type's range, such as 300 on a `byte` enum or -1 on a `uint` enum.
+- A reserved enum name matches a member only when case is ignored. That's a conflict under `DynamicEnumAsStringIgnoreCaseResolver` only, so it's a warning rather than an error.
 
 `MsgPack020` deliberately does **not** warn about `[ReservedKey]` on a class without `[MessagePackObject]` or `[DataContract]`. A plain abstract base class contributes its keys to derived types, so a reservation there is meaningful.
 
@@ -258,7 +363,7 @@ Coding can start in parallel, but open the PR only after the proposal is agreed.
 
 **File:** `src/MessagePack.Annotations/Attributes.cs`
 
-- Add `ReservedKeyAttribute` and `ReservedUnionKeyAttribute` as specified above.
+- Add `ReservedKeyAttribute`, `ReservedUnionKeyAttribute` and `ReservedEnumValueAttribute` as specified above.
 - Reflection honors `Inherited = true` automatically. Roslyn doesn't, so the analyzer has to walk base types itself (Step 3).
 
 ### Step 2: Runtime checks
@@ -278,13 +383,23 @@ Coding can start in parallel, but open the PR only after the proposal is agreed.
 
 - In the duplicate-key loop (about line 112), also reject any `[Union]` key that appears in a `ReservedUnionKeyAttribute`, by throwing `MessagePackDynamicUnionResolverException` naming the key space ("union key 1").
 
+**Enums: a shared helper, `EnumReservations.Validate(Type enumType, bool ignoreCase)`**
+
+- Reads `ReservedEnumValueAttribute` from the enum type and compares it with every public static field: the value as a bit pattern of the underlying type, the CLR name, and any `[EnumMember(Value)]`. For `[Flags]` enums it also applies the contains-all-bits rule.
+- Throws `MessagePackSerializationException` naming "enum value 3" or "enum name 'Cancelled'", the member and the reason.
+- Call it from each runtime enum formatter:
+  - `GenericEnumFormatter<T>` constructor (`src/MessagePack/Formatters/GenericEnumFormatter`1.cs`, line 21), which `DynamicGenericResolver` uses for enums under `StandardResolver`,
+  - `DynamicEnumResolver.BuildType` (`src/MessagePack/Resolvers/DynamicEnumResolver.cs`, line 86),
+  - the `EnumAsStringFormatter<T>(bool ignoreCase)` constructor (`src/MessagePack/Formatters/EnumAsStringFormatter`1.cs`, line 37). It passes `ignoreCase`, so `DynamicEnumAsStringIgnoreCaseResolver` also rejects names that differ only by case.
+- Source-generated enum formatters have no runtime check. The analyzer covers them, as it does for source-generated object formatters.
+
 These checks run once, when a type's formatter is built, so serialization itself has no extra cost.
 
 ### Step 3: Analyzer
 
 **Reference symbols (`src/MessagePack.SourceGenerator/CodeAnalysis/ReferenceSymbols.cs`)**
 
-- Add `ReservedKeyAttribute` and `ReservedUnionKeyAttribute` as optional (nullable) symbols. If a project references an older Annotations package, the feature switches off instead of breaking the build.
+- Add `ReservedKeyAttribute`, `ReservedUnionKeyAttribute` and `ReservedEnumValueAttribute` as optional (nullable) symbols. If a project references an older Annotations package, the feature switches off instead of breaking the build.
 
 **Diagnostics (`src/MessagePack.SourceGenerator/Analyzers/MsgPack00xMessagePackAnalyzer.cs`)**
 
@@ -307,6 +422,12 @@ These checks run once, when a type's formatter is built, so serialization itself
   - compare int reservations with any `[Key]` values on the type, because a plain base class may contribute keyed members to derived types.
   - Don't report `MsgPack020` for these types. A plain base class may hold reservations only for its derived types.
 - Check union keys in `CollectUnion` (line 394) and `CollectGenericUnion` (line 433), reporting on the offending `[Union]` attribute. These would be the first union-key diagnostics; today even duplicate union keys are only caught at runtime.
+
+**Enum check (`MsgPack00xMessagePackAnalyzer.cs`, not `TypeCollector`)**
+
+- `TypeCollector.CollectEnum` (line 389) only sees enums reachable from a `[MessagePackObject]` or union. An enum used only as a top-level value, or only with the runtime resolvers, would be missed.
+- Instead, add a `case TypeKind.Enum` to the symbol-action switch (line 427) for any enum carrying `ReservedEnumValueAttribute`, and call a new `EnumReservationChecker` from there.
+- Compare each field's `ConstantValue` (as a bit pattern of the underlying type), its name, and any `[EnumMember(Value)]` with the reservations. Report `MsgPack019` on the field's identifier, and the out-of-range and ignore-case cases of `MsgPack020` on the attribute.
 - Diagnostics are reported only when the analyzer runs. The source generator passes `null` for `reportDiagnostic` on purpose (line 226), so the analyzer error is what fails the build. `KeysMustBeUnique` already works this way.
 
 **Release notes and docs**
@@ -327,25 +448,32 @@ Expect `MsgPack019` for:
 - a reservation added while the old member is still present,
 - a record primary constructor using `[property: Key(n)]`,
 - a reserved name used by a public member of a contractless type (no `[MessagePackObject]`), including an inherited member,
-- reuse of a union key and of a generic union key.
+- reuse of a union key and of a generic union key,
+- reuse of an enum value, an enum CLR name, and an `[EnumMember(Value)]` name,
+- a `[Flags]` member that contains a reserved bit,
+- an enum that isn't used by any `[MessagePackObject]`,
+- `byte`, `long` and `ulong` underlying types, including a `ulong` value above `long.MaxValue`.
 
 Expect `MsgPack020` for:
 
-- a key reserved twice,
+- a key, enum value or enum name reserved twice,
 - a key type that doesn't match the type's mode,
 - `[ReservedUnionKey]` on a type without `[Union]`,
-- `[ReservedKey]` on a union base with no keyed members of its own, plus a test that the code fix produces `[ReservedUnionKey]` with `Reason` kept.
+- `[ReservedKey]` on a union base with no keyed members of its own, plus a test that the code fix produces `[ReservedUnionKey]` with `Reason` kept,
+- an enum value outside the underlying type's range,
+- an enum name that matches only when case is ignored.
 
 Expect **no** diagnostic for:
 
 - a valid reservation,
 - `[ReservedKey]` on a plain abstract base class without `[MessagePackObject]`,
 - `[ReservedKey]` on a union base that declares its own keyed members,
-- a reserved name on a contractless type whose matching member has `[IgnoreMember]`, or is private.
+- a reserved name on a contractless type whose matching member has `[IgnoreMember]`, or is private,
+- a `[Flags]` member that shares only some bits with a reserved composite value.
 
 Also check:
 
-- messages say "member key" or "union key" as appropriate,
+- messages say "member key", "union key", "enum value" or "enum name" as appropriate,
 - a project referencing Annotations without the new attributes doesn't crash,
 - `[ReservedKey]` on an interface fails to compile (`CS0592`).
 
@@ -353,6 +481,8 @@ Also check:
 
 - Force `DynamicObjectResolver.Instance`, `DynamicContractlessObjectResolver.Instance` and `DynamicUnionResolver.Instance` explicitly. `StandardResolver` tries source-generated formatters first, which would hide the runtime path.
 - Reuse must throw for: int keys, string keys, `[DataMember(Order)]`, contractless names, inherited reservations and unions.
+- Enums: a reused value or name must throw with `GenericEnumFormatter<T>`, `DynamicEnumResolver.Instance`, `DynamicEnumAsStringResolver.Instance` and `DynamicEnumAsStringIgnoreCaseResolver.Instance`. A name that differs only by case must throw only with the ignore-case resolver.
+- Enums with valid reservations must write the same bytes as today in both modes.
 - Contractless: a private member with a reserved name must throw with `DynamicContractlessObjectResolverAllowPrivate`, and must not throw with `DynamicContractlessObjectResolver`, which ignores private members.
 - Types with valid reservations must produce exactly the same bytes as today, with old records still readable and `nil` at reserved positions.
 - If analyzers run in that project, wrap the deliberately invalid types in `#pragma warning disable MsgPack019`. There's precedent at `tests/MessagePack.SourceGenerator.ExecutionTests/InaccessibleFormatter.cs:12`.
@@ -365,9 +495,11 @@ Also check:
 
 Add a README section, "Reserved keys (safe member removal)", covering:
 
-- the `CustomerProfile` and union examples,
+- the `CustomerProfile`, union and `OrderStatus` examples,
 - the `Reason` convention,
 - the caveat that old union records read as `null`,
+- what happens to a removed enum member's stored data: kept as an unnamed number in number mode, an exception in name mode,
+- reserving both the number and the name of an enum member, and the `[EnumMember]` name if it had one,
 - that the analyzer is C#-only and the runtime check covers everything else.
 
 ### Step 6: Verify and submit
@@ -381,7 +513,7 @@ dotnet test -c Release --no-build
 
 `-warnnotaserror:NU1903` is needed only because of an existing advisory on `Microsoft.DotNet.ILCompiler` 9.0.16, which the SDK chooses implicitly for the Native AOT test project. It's unrelated to this feature.
 
-Use one PR with separate commits for attributes, runtime checks, analyzer, tests and docs.
+Use one PR with separate commits for attributes, runtime checks, analyzer, tests and docs. If reviewers prefer smaller PRs, enums can be split into a second PR after member and union keys.
 
 ## Risks
 
@@ -390,10 +522,14 @@ Use one PR with separate commits for attributes, runtime checks, analyzer, tests
 - **Inheritance differs between reflection and Roslyn.** Test base-class reservations on both the runtime path and the analyzer.
 - **Interfaces.** `[ReservedKey]` is limited to classes and structs (see "Proposed API"). If maintainers ask for interface support, it needs a defined meaning (implementers in other assemblies, implementation through a base class) and identical handling on both code paths. Otherwise the analyzer and the runtime check will disagree, as with the callback bugs found earlier. Widening the targets later is non-breaking, so this can wait.
 - **Mixing up the two key spaces on abstract union bases.** Both attributes are legal on these classes and mean different things, so `[ReservedKey(1)]` written to reserve union key 1 compiles but protects nothing. Messages that name the key space, the `MsgPack020` warning and its code fix reduce this, but don't remove it when the base declares its own keyed members. The README must explain the two key spaces with the `ShapeBase` example.
+- **Enum name reuse is harmless in number mode, but still an error.** A team that only uses number mode may find this strict. The alternative is a check that depends on the resolver, which the analyzer can't know. Reserving only the number (`[ReservedEnumValue(3)]`) is the opt-out.
+- **Composite `[Flags]` reservations.** Reserving a combination of bits that still exist, such as `6` when `Read = 2` and `Write = 4` remain, makes a mask such as `All = 7` an error, although it writes no new meaning. The docs should recommend reserving only the name of a removed combination.
+- **`ulong` enums.** The `long` constructor needs an `unchecked` cast above `long.MaxValue`. Tests must cover the bit-pattern comparison on both code paths.
+- **Removed enum names in name mode still throw.** Reservation doesn't change this. The docs must say so next to the union `null` caveat.
 
 ## Questions for maintainers
 
-1. Are `ReservedKey` and `ReservedUnionKey` acceptable names?
+1. Are `ReservedKey`, `ReservedUnionKey` and `ReservedEnumValue` acceptable names?
 2. Should reuse be a new ID (`MsgPack019`), or another descriptor under `MsgPack005` like `KeysMustBeUnique`? A new ID gives it its own docs page and suppression.
 3. Which version should it target: 4.x, or a later major?
 
