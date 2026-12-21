@@ -94,4 +94,4 @@ Questions:
 2. Should reuse get new IDs (`MsgPack019`/`MsgPack020`), or be another descriptor under `MsgPack005` like `KeysMustBeUnique`? Separate IDs would get their own docs page and could be suppressed separately.
 3. Which version should this target, given that 4.0 is in release candidate?
 
-I'd like to implement this: attributes, runtime checks, analyzer and code fix, tests, and docs. A detailed implementation plan that points at the code that changes is here: https://github.com/BGs46/MessagePack-CSharp/blob/claude/custom-callbacks-understanding-by11id/doc/reserved-keys-plan.md
+I'd like to implement this.
