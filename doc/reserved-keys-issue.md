@@ -49,6 +49,17 @@ public sealed class ReservedUnionKeyAttribute : Attribute
 }
 ```
 
+This mirrors protobuf, where removed fields are reserved by number or by name and the compiler rejects any later use of them:
+
+```proto
+message CustomerProfile {
+  reserved 2, 3;
+  reserved "phone", "loyalty_points";
+}
+```
+
+Int keys correspond to protobuf field numbers and string keys to field names, which is why `ReservedKeyAttribute` accepts both.
+
 Usage:
 
 ```csharp
