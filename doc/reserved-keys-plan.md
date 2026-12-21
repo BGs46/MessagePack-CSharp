@@ -229,7 +229,7 @@ is reserved by [ReservedUnionKey(1)] on 'IOrderEvent' (OrderCancelled - replaced
 
 ### Step 0: Upstream proposal
 
-Open an issue on `MessagePack-CSharp/MessagePack-CSharp` with this document's API and examples, and confirm:
+Open an issue on `Cysharp/MessagePack-CSharp`, the repository this fork was created from, with this document's API and examples. A draft that follows the repo's feature-request template is in `doc/reserved-keys-issue.md`. Confirm:
 
 - the attribute names,
 - that `MsgPack019` and `MsgPack020` aren't already claimed by work in progress,
