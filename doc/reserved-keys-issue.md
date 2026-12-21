@@ -85,12 +85,6 @@ Behavior:
 
 Out of scope: detecting at runtime that stored data still contains values under reserved keys, and changing the current behavior where an unknown union key deserializes as `null`.
 
-#### Describe alternatives you've considered
-
-- **Keeping a dummy member** such as `[Key(3)] [Obsolete] public int LoyaltyPoints_Removed { get; set; }`. This works today, because duplicate keys are already an error. But the old value keeps being read and written, the type must stay compatible, it clutters the API, and nothing explains why it must stay, so it tends to get deleted during cleanup.
-- **A runtime hook for deprecated members**, a project-level callback that runs when stored data still contains a removed member. It gives visibility, but needs new options API and changes to generated code, and it isn't needed to prevent the conflict. It could be added on top of `[ReservedKey]` later.
-- **A checked-in contract baseline**, similar to `PublicAPI.Shipped.txt`, so the analyzer can catch members deleted without a reservation and keys whose type changed. That's more complete but much bigger; it could be a follow-up.
-
 #### Additional context
 
 Questions:
