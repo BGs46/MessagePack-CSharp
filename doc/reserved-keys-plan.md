@@ -57,7 +57,8 @@ public sealed class ReservedUnionKeyAttribute : Attribute
 ```
 
 - **Two attributes:** an abstract union base class can also declare keyed members that its subtypes share. On such a class, `[ReservedKey(0)]` would be ambiguous: it could mean member key 0 or union key 0.
-- **`Inherited = true` on `ReservedKeyAttribute`:** all types in a class hierarchy share one key space, so a reservation on a base class applies to every derived type.
+- **`Inherited = true` on `ReservedKeyAttribute`:** all types in a class hierarchy share one key space, so a reservation on a base class applies to every derived type. The base class doesn't need `[MessagePackObject]`: a plain abstract base already contributes its keyed members to derived types (verified on both code paths), so it's a natural place for shared reservations.
+- **No interfaces for `ReservedKeyAttribute`:** member keys belong to classes and structs, never to interfaces. Allowing interfaces would also make the two code paths disagree: at runtime, attributes on an interface aren't visible on implementing classes even with `inherit: true` (verified), while the analyzer can see them easily. Limiting the targets to `Class | Struct` turns a misplaced reservation into a compile error (`CS0592`) instead of one that silently does nothing. Allowing more targets later is non-breaking, so starting narrow is the safe direction. To share reservations across types, use a common base class.
 - **`Inherited = false` on `ReservedUnionKeyAttribute`:** this matches `UnionAttribute`.
 - **`Reason` convention:** record the old type and name, where the data went, and the date. Once the member is deleted, this is the only record of it.
 
@@ -106,7 +107,7 @@ v3, the mistake reservation catches:
 
 ```csharp
 [Key(3)] public int ReferralCount { get; set; }
-// error MsgPack019: Key 3 is reserved on 'CustomerProfile'
+// error MsgPack019: Member key 3 is reserved on 'CustomerProfile'
 //   (int LoyaltyPoints - moved to Loyalty service, 2026-12).
 ```
 
@@ -144,7 +145,7 @@ public abstract class EntityBase
 [MessagePackObject]
 public class Invoice : EntityBase
 {
-    [Key(1)] public decimal Total { get; set; }   // error MsgPack019: reserved on 'EntityBase'
+    [Key(1)] public decimal Total { get; set; }   // error MsgPack019: member key 1 is reserved on 'EntityBase'
 }
 ```
 
@@ -162,21 +163,67 @@ public interface IOrderEvent { }
 
 Today, an old `OrderCancelled` event (`[1,[7]]`) read with the v2 types comes back as `null`, with no error. Reserving the key prevents old cancellations from loading as refunds, but it doesn't change the `null`. The docs must call this out.
 
+### Abstract union base classes: two key spaces on one type
+
+A union base that's an abstract class can have two separate key spaces: union keys, which choose the subtype, and member keys, which its subtypes share. Both work today on both code paths:
+
+```csharp
+[Union(0, typeof(Circle))]
+[MessagePackObject]
+public abstract class ShapeBase { [Key(0)] public int Id { get; set; } }
+
+[MessagePackObject]
+public class Circle : ShapeBase { [Key(1)] public int Radius { get; set; } }
+
+// On the wire: [0,[7,2]]  (outer 0 = union key, inner [7,2] = member keys 0 and 1)
+```
+
+Both attributes are legal on this class, and they mean different things. This is the easiest mistake to make with the feature:
+
+```csharp
+[Union(0, typeof(Circle))]
+[Union(2, typeof(Square))]
+[ReservedKey(1)]   // Meant: union key 1 (a removed subtype).
+                   // Actually: member key 1 is now reserved for every subtype,
+                   // and union key 1 is still unprotected.
+public abstract class ShapeBase { }
+// warning MsgPack020: [ReservedKey] on union base 'ShapeBase' reserves member key 1 for its
+//   subtypes, not union key 1. Did you mean [ReservedUnionKey(1)]?
+```
+
+On an interface this mix-up can't happen, because `[ReservedKey]` is a compile error there. On abstract classes it's handled in three ways:
+
+- Every message names the key space: "member key 1" or "union key 1".
+- `MsgPack020` warns when `[ReservedKey]` is on a union base that declares no keyed members of its own. In that case a member-key reservation is almost certainly a mistake. When the base does declare keyed members, as in the first snippet, a member-key reservation is plausible, so there's no warning.
+- A code fix changes `[ReservedKey(n)]` to `[ReservedUnionKey(n)]`, keeping `Reason`.
+
 ### Runtime check for projects without the analyzer
 
 The analyzers only run on C# (`[DiagnosticAnalyzer(LanguageNames.CSharp)]`), and their warnings can be suppressed. For VB, F# or suppressed projects, `DynamicObjectResolver` rejects a reused key when it builds the formatter:
 
 ```
-MessagePackDynamicObjectResolverException: Key 3 used by 'CustomerProfile.ReferralCount'
+MessagePackDynamicObjectResolverException: Member key 3 used by 'CustomerProfile.ReferralCount'
 is reserved by [ReservedKey(3)] on 'CustomerProfile' (int LoyaltyPoints - moved to Loyalty service, 2026-12).
+
+MessagePackDynamicUnionResolverException: Union key 1 used by [Union(1, typeof(OrderRefunded))]
+is reserved by [ReservedUnionKey(1)] on 'IOrderEvent' (OrderCancelled - replaced by OrderClosed, 2026-12).
 ```
 
 ## Diagnostics
 
 | ID | Severity | Meaning |
 |---|---|---|
-| `MsgPack019` | Error | A member key or union key reuses a reserved key, including one reserved on a base type |
-| `MsgPack020` | Warning | The reservation has no effect: the key is reserved twice, its type doesn't match the type's mode (such as an int reservation on a string-key type), or it's placed on a type that isn't a `[MessagePackObject]` or `[DataContract]` |
+| `MsgPack019` | Error | A member key or union key reuses a reserved key, including one reserved on a base type. The message names the key space ("member key 3" or "union key 1"). |
+| `MsgPack020` | Warning | The reservation probably doesn't do what was intended. See the list below. |
+
+`MsgPack020` covers these cases:
+
+- The same key is reserved twice on one type.
+- The key type doesn't match the type's mode, such as an int reservation on a string-key type.
+- `[ReservedUnionKey]` is on a type without any `[Union]` attributes.
+- `[ReservedKey]` is on a union base that declares no keyed members of its own. This one comes with a code fix to `[ReservedUnionKey]`.
+
+`MsgPack020` deliberately does **not** warn about `[ReservedKey]` on a class without `[MessagePackObject]` or `[DataContract]`. A plain abstract base class contributes its keys to derived types, so a reservation there is meaningful.
 
 ## Implementation plan
 
@@ -207,12 +254,12 @@ Coding can start in parallel, but open the PR only after the proposal is agreed.
   - `keyAsPropertyName` and forced map mode,
   - contractless member names,
   - `[DataMember]` Order and Name.
-- On reuse, throw `MessagePackDynamicObjectResolverException` with the member, the key and the reason. This goes next to the existing "key is duplicated" exception (line 1491).
+- On reuse, throw `MessagePackDynamicObjectResolverException` naming the key space ("member key 3"), the member, the key and the reason. This goes next to the existing "key is duplicated" exception (line 1491).
 - Run the check after the existing rule that quietly skips override properties, so an override doesn't cause a false error.
 
 **`src/MessagePack/Resolvers/DynamicUnionResolver.cs`**
 
-- In the duplicate-key loop (about line 112), also reject any `[Union]` key that appears in a `ReservedUnionKeyAttribute`, by throwing `MessagePackDynamicUnionResolverException`.
+- In the duplicate-key loop (about line 112), also reject any `[Union]` key that appears in a `ReservedUnionKeyAttribute`, by throwing `MessagePackDynamicUnionResolverException` naming the key space ("union key 1").
 
 These checks run once, when a type's formatter is built, so serialization itself has no extra cost.
 
@@ -224,7 +271,11 @@ These checks run once, when a type's formatter is built, so serialization itself
 
 **Diagnostics (`src/MessagePack.SourceGenerator/Analyzers/MsgPack00xMessagePackAnalyzer.cs`)**
 
-- Add ID constants and descriptors for `MsgPack019` and `MsgPack020`, and register both in `SupportedDiagnostics`.
+- Add ID constants and descriptors for `MsgPack019` and `MsgPack020`, and register both in `SupportedDiagnostics`. Every message names the key space.
+
+**Code fix (new provider in `src/MessagePack.Analyzers.CodeFixes/CodeFixes/`)**
+
+- For the union-base case of `MsgPack020`, offer "Change to `[ReservedUnionKey]`", which rewrites `[ReservedKey(n, Reason = …)]` as `[ReservedUnionKey(n, Reason = …)]`. Existing providers such as `MsgPack015CodeFixProvider.cs` show the pattern.
 
 **Checks (`src/MessagePack.SourceGenerator/CodeAnalysis/TypeCollector.cs`)**
 
@@ -256,11 +307,24 @@ Expect `MsgPack019` for:
 - a record primary constructor using `[property: Key(n)]`,
 - reuse of a union key and of a generic union key.
 
-Also cover:
+Expect `MsgPack020` for:
 
-- each `MsgPack020` case,
-- a valid reservation, which must produce no diagnostic,
-- a project referencing Annotations without the new attributes, which must not crash.
+- a key reserved twice,
+- a key type that doesn't match the type's mode,
+- `[ReservedUnionKey]` on a type without `[Union]`,
+- `[ReservedKey]` on a union base with no keyed members of its own, plus a test that the code fix produces `[ReservedUnionKey]` with `Reason` kept.
+
+Expect **no** diagnostic for:
+
+- a valid reservation,
+- `[ReservedKey]` on a plain abstract base class without `[MessagePackObject]`,
+- `[ReservedKey]` on a union base that declares its own keyed members.
+
+Also check:
+
+- messages say "member key" or "union key" as appropriate,
+- a project referencing Annotations without the new attributes doesn't crash,
+- `[ReservedKey]` on an interface fails to compile (`CS0592`).
 
 **Runtime tests** (new `tests/MessagePack.Tests/ReservedKeyTests.cs`)
 
@@ -300,7 +364,8 @@ Use one PR with separate commits for attributes, runtime checks, analyzer, tests
 - **Names and diagnostic IDs may change in upstream review.** Keep them in constants so renaming is a single edit.
 - **Two packages.** The attributes ship in MessagePack.Annotations, so users need matching package versions. The optional reference symbols handle older versions without errors.
 - **Inheritance differs between reflection and Roslyn.** Test base-class reservations on both the runtime path and the analyzer.
-- **Interfaces.** `[ReservedKey]` on an interface has no meaning for member keys. The attribute targets rule it out; keep it that way.
+- **Interfaces.** `[ReservedKey]` is limited to classes and structs (see "Proposed API"). If maintainers ask for interface support, it needs a defined meaning (implementers in other assemblies, implementation through a base class) and identical handling on both code paths. Otherwise the analyzer and the runtime check will disagree, as with the callback bugs found earlier. Widening the targets later is non-breaking, so this can wait.
+- **Mixing up the two key spaces on abstract union bases.** Both attributes are legal on these classes and mean different things, so `[ReservedKey(1)]` written to reserve union key 1 compiles but protects nothing. Messages that name the key space, the `MsgPack020` warning and its code fix reduce this, but don't remove it when the base declares its own keyed members. The README must explain the two key spaces with the `ShapeBase` example.
 
 ## Questions for maintainers
 
