@@ -23,5 +23,7 @@ ID | Title
 [MsgPack016](MsgPack016.md) | KeyAttribute-derived attributes are not supported by AOT formatters
 [MsgPack017](MsgPack017.md) | Property with init accessor and initializer
 [MsgPack018](MsgPack018.md) | Unique names required in force map mode
+[MsgPack019](MsgPack019.md) | Reserved keys must not be reused
+[MsgPack020](MsgPack020.md) | Ineffective reservation
 
 [1]: https://nuget.org/packages/MessagePackAnalyzer

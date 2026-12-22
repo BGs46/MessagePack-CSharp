@@ -31,6 +31,10 @@ MessagePack has a compact binary size and a full set of general purpose expressi
 - [Serializing readonly/immutable object members  (SerializationConstructor)](#serializing-readonlyimmutable-object-members--serializationconstructor)
 - [Serialization Callback](#serialization-callback)
 - [Union](#union)
+- [Reserved keys (safe member removal)](#reserved-keys-safe-member-removal)
+    - [Reserved union keys](#reserved-union-keys)
+    - [Reserved enum values](#reserved-enum-values)
+    - [Where reservations are checked](#where-reservations-are-checked)
 - [Dynamic (Untyped) Deserialization](#dynamic-untyped-deserialization)
 - [Object Type Serialization](#object-type-serialization)
 - [Typeless](#typeless)
@@ -351,7 +355,7 @@ You can use `[DataContract]` annotations instead of `[MessagePackObject]` ones. 
 Then `[DataMember(Order = int)]` will behave the same as `[Key(int)]`, `[DataMember(Name = string)]` the same as `[Key(string)]`, and `[DataMember]` the same as `[Key(nameof(member name)]`.
 
 Using `DataContract`, e.g. in shared libraries, makes your classes/structs independent from MessagePack for C# serialization.
-However, it is not supported by the analyzers nor source generator.
+However, it is not supported by the analyzers (except to check [reserved keys](#reserved-keys-safe-member-removal)) nor source generator.
 Also, features like `UnionAttribute`, `MessagePackFormatter`, `SerializationConstructor`, etc can not be used.
 Due to this, we recommend that you use the specific MessagePack for C# annotations when possible.
 
@@ -553,6 +557,99 @@ public class SubUnionType2 : ParentUnionType
 ```
 
 Please be mindful that you cannot reuse the same keys in derived types that are already present in the parent type, as internally a single flat array or map will be used and thus cannot have duplicate indexes/keys.
+
+## Reserved keys (safe member removal)
+
+When you remove a member from a type, data that was serialized earlier still contains its value.
+If you later assign the same key to a new, unrelated member, that old value is deserialized into it. When the types are compatible, this happens without any error.
+To prevent this, reserve the key when you remove the member:
+
+```csharp
+[MessagePackObject]
+[ReservedKey(2, Reason = "string? Phone - moved to Contacts (key 5), 2026-12")]
+[ReservedKey(3, Reason = "int LoyaltyPoints - moved to Loyalty service, 2026-12")]
+public class CustomerProfile
+{
+    [Key(0)] public Guid Id { get; set; }
+    [Key(1)] public string Name { get; set; }
+    [Key(4)] public DateTime CreatedAt { get; set; }
+    [Key(5)] public List<ContactInfo> Contacts { get; set; } = new();
+}
+```
+
+Using a reserved key is a compile-time error:
+
+```csharp
+    [Key(3)] public int ReferralCount { get; set; }
+    // error MsgPack019: Member key 3 is reserved on 'CustomerProfile' (int LoyaltyPoints - moved to Loyalty service, 2026-12)
+```
+
+Reservations only add validation. They never change the serialized form, so there is no need to ever remove one.
+`Reason` is optional, but it is included in the error message, and once the member is gone it may be the only record of what the key was used for.
+Consider recording the type and name of the member, where its data went, and the date.
+
+A reservation applies to the type with the attribute and to all types that derive from it.
+Reserve a string key with `[ReservedKey("email")]`. If the names of members are used as keys, i.e. with `[MessagePackObject(keyAsPropertyName: true)]` or a contractless resolver, reserve the name of the member.
+
+### Reserved union keys
+
+Similarly, reserve the key of a `Union` attribute that you remove:
+
+```csharp
+[Union(0, typeof(OrderPlaced))]
+[ReservedUnionKey(1, Reason = "OrderCancelled - replaced by OrderClosed, 2026-12")]
+[Union(2, typeof(OrderClosed))]
+public interface IOrderEvent { }
+```
+
+This prevents old data from being deserialized as another subtype, but it does not make old data readable:
+an object with a union key that has no `Union` attribute is deserialized as `null`, whether the key is reserved or not.
+
+Abstract classes may have both union keys, which identify the subtypes, and member keys, which are shared by all subtypes. These are separate, and each has its own attribute:
+
+```csharp
+[Union(0, typeof(Circle))]
+[ReservedUnionKey(1)] // [Union(1, ...)] can no longer be added.
+[ReservedKey(1)]      // [Key(1)] can no longer be used by this class or by any subtype.
+[MessagePackObject]
+public abstract class ShapeBase
+{
+    [Key(0)] public int Id { get; set; }
+}
+```
+
+### Reserved enum values
+
+Enums are serialized as numbers by default, and as names by `DynamicEnumAsStringResolver`. Reserve both when you remove a member:
+
+```csharp
+[ReservedEnumValue(3, "Cancelled", Reason = "Cancelled - replaced by OrderClosed, 2026-12")]
+public enum OrderStatus
+{
+    Placed = 0,
+    Shipped = 1,
+    Delivered = 2,
+
+    Refunded = 3,  // error MsgPack019: Enum value 3 is reserved on 'OrderStatus' (...)
+    Cancelled = 7, // error MsgPack019: Enum name 'Cancelled' is reserved on 'OrderStatus' (...)
+}
+```
+
+- If the member had an `[EnumMember(Value = "...")]` attribute, reserve that value instead of the name in C#, because that is what was serialized.
+- In an enum with the `[Flags]` attribute, a member also conflicts with a reservation when it contains all the bits of the reserved value, e.g. `All = 7` when `4` is reserved.
+  When you remove a combination of flags that you keep, reserve only its name.
+- For a `ulong` enum, reserve a value above `long.MaxValue` with `[ReservedEnumValue(unchecked((long)0xFFFF_FFFF_FFFF_FFFFUL))]`.
+
+Reservations do not change how old data is read. If enums are serialized as numbers, a removed value is deserialized as a number without a name, and is preserved when it is serialized again.
+If enums are serialized as names, deserializing a removed name throws an exception.
+
+### Where reservations are checked
+
+The [analyzer](#analyzer) checks reservations at compile time, but only in C#.
+The resolvers that create formatters at runtime (`DynamicObjectResolver`, `DynamicUnionResolver`, their contractless and private variants, and the enum resolvers) check them too, and throw an exception when they create the formatter.
+This covers languages without the analyzer, such as VB and F#. Source generated formatters are not checked at runtime.
+
+The analyzer does not know about `[GeneratedMessagePackResolver(UseMapMode = true)]`, so it does not find members that are serialized by name only because of that setting. Use `[MessagePackObject(keyAsPropertyName: true)]` on types with reserved names instead.
 
 ## Dynamic (Untyped) Deserialization
 

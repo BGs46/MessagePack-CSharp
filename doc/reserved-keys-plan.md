@@ -1,7 +1,8 @@
 # Reserved keys: proposal and implementation plan
 
 - **Status:** Proposed upstream as an issue on `Cysharp/MessagePack-CSharp`; waiting for maintainer feedback
-- **Branch:** `claude/custom-callbacks-understanding-by11id`
+- **Implementation:** Steps 1 to 5 are done. See "Changes made during implementation" for where the result differs from this plan.
+- **Branch:** `claude/custom-callbacks-understanding-by11id` (plan), `claude/bold-clarke-eyc77h` (implementation)
 - **Code references:** line numbers are as of commit `c633b45` and will drift
 
 ## Problem
@@ -92,7 +93,8 @@ public sealed class ReservedEnumValueAttribute : Attribute
 - **One rule for enums:** no member may use a reserved value or a reserved name, whichever mode is used. The analyzer can't know which resolver wrote the stored data, so both are always checked. The `(value, name)` constructor reserves both in one attribute and is the recommended form.
 - **Enum names match the wire name:** a reserved name matches a member's CLR name and its `[EnumMember(Value = …)]` text. If the removed member had an `[EnumMember]` value, reserve that value, because it's what name mode wrote.
 - **`long` covers every underlying type.** For a `ulong` enum above `long.MaxValue`, write `unchecked((long)0xFFFF_FFFF_FFFF_FFFFUL)`. Values are compared as bit patterns of the underlying type.
-- **`[Flags]` enums:** a member also conflicts when it contains all the bits of a nonzero reserved value, such as `All = 7` when 4 is reserved. Writing `All` would set the reserved bit. A reserved 0 needs an exact match. record the old type and name, where the data went, and the date. Once the member is deleted, this is the only record of it.
+- **`[Flags]` enums:** a member also conflicts when it contains all the bits of a nonzero reserved value, such as `All = 7` when 4 is reserved. Writing `All` would set the reserved bit. A reserved 0 needs an exact match.
+- **`Reason` is free text.** By convention, record the old type and name, where the data went, and the date. Once the member is deleted, this is the only record of it.
 
 ## Examples
 
@@ -186,7 +188,7 @@ public class LegacyContact
 ```csharp
 [MessagePackObject]
 [ReservedKey(1, Reason = "Guid TenantId - removed, 2026-06")]
-public abstract class EntityBase
+public class EntityBase   // An abstract class with [MessagePackObject] would also need [Union] (MsgPack005).
 {
     [Key(0)] public Guid Id { get; set; }
 }
@@ -514,6 +516,17 @@ dotnet test -c Release --no-build
 `-warnnotaserror:NU1903` is needed only because of an existing advisory on `Microsoft.DotNet.ILCompiler` 9.0.16, which the SDK chooses implicitly for the Native AOT test project. It's unrelated to this feature.
 
 Use one PR with separate commits for attributes, runtime checks, analyzer, tests and docs. If reviewers prefer smaller PRs, enums can be split into a second PR after member and union keys.
+
+## Changes made during implementation
+
+- **All analyzer checks are in one class, `ReservationAnalysis`, instead of in `TypeCollector`.** `TypeCollector` skips types that suppress source generation, private types, and abstract classes with `[Union]` but without `[MessagePackObject]` (such as `ShapeBase` in the `MsgPack020` example). The new class runs for every type that's declared, and finds the keys of all its members, including those of `[DataContract]` types.
+- **Conflicts in a class hierarchy are reported once,** on the type that introduces them. If a derived type reserves a key that an inherited member uses, the error is on the attribute and not on the member of the base type.
+- **The runtime member check runs on the final list of members,** not in `AddEmittableMemberOrIgnore`. Contractless and `keyAsPropertyName` types skip read-only properties that the constructor doesn't set. Checking earlier would reject a type that keeps a removed member's name for a computed property, although nothing is ever written under that name. The analyzer follows the same rule for contractless types. With `keyAsPropertyName` it does report such a property, because source-generated formatters write it.
+- **The enum resolvers unwrap `TargetInvocationException`,** so that the message about the reservation isn't hidden in an inner exception.
+- **A `[ReservedKey]` on a union base isn't reported as a mix-up (`MsgPack020`) in more cases:** when the base inherits members with integer keys, or when the union key is in use or already reserved. The code fix would be wrong in those cases.
+- **Reserved enum values that are out of range never match a member,** on either code path. They're only reported as `MsgPack020`.
+- **Qualified keys** of members hidden with `new` in contractless types are checked at runtime only.
+- **`[GeneratedMessagePackResolver(UseMapMode = true)]`** isn't known to any of the analyzer's rules, so reserved names aren't checked for types that depend on it. Source-generated formatters have no runtime check, so there's no protection in this case.
 
 ## Risks
 
