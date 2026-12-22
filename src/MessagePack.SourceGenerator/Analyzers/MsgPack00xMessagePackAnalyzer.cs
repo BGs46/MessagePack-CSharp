@@ -440,7 +440,9 @@ public class MsgPack00xMessagePackAnalyzer : DiagnosticAnalyzer
                 AnalyzerOptions options = new AnalyzerOptions()
                     .WithFormatterTypes(ImmutableArray<FormattableType>.Empty, formatterTypes)
                     .WithAssemblyAttributes(context.Compilation.Assembly.GetAttributes(), context.CancellationToken);
-                bool generatesMapModeFormatters = UsesMapMode(context.Compilation.Assembly.GlobalNamespace, context.CancellationToken);
+
+                // This searches the whole project, so do it only if some type needs it. PublicationOnly ensures that a cancellation is not cached.
+                Lazy<bool> generatesMapModeFormatters = new(() => UsesMapMode(context.Compilation.Assembly.GlobalNamespace, context.CancellationToken), LazyThreadSafetyMode.PublicationOnly);
                 context.RegisterSymbolAction(context => this.AnalyzeSymbol(context, typeReferences, options, generatesMapModeFormatters), SymbolKind.NamedType);
                 context.RegisterSymbolStartAction(context => SymbolStartAction(context, typeReferences, options), SymbolKind.NamedType);
             }
@@ -498,7 +500,7 @@ public class MsgPack00xMessagePackAnalyzer : DiagnosticAnalyzer
         => (container is INamedTypeSymbol && AnalyzerUtilities.ParseGeneratorAttribute(container.GetAttributes(), container, cancellationToken) is { Generator.Formatters.UsesMapMode: true })
         || container.GetMembers().OfType<INamespaceOrTypeSymbol>().Any(member => UsesMapMode(member, cancellationToken));
 
-    private void AnalyzeSymbol(SymbolAnalysisContext context, ReferenceSymbols typeReferences, AnalyzerOptions options, bool generatesMapModeFormatters)
+    private void AnalyzeSymbol(SymbolAnalysisContext context, ReferenceSymbols typeReferences, AnalyzerOptions options, Lazy<bool> generatesMapModeFormatters)
     {
         INamedTypeSymbol declaredSymbol = (INamedTypeSymbol)context.Symbol;
         QualifiedNamedTypeName typeName = new(declaredSymbol, ImmutableStack<GenericTypeParameterInfo>.Empty);

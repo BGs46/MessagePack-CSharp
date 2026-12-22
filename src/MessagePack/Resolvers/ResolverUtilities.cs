@@ -48,7 +48,9 @@ namespace MessagePack.Internal
         {
             try
             {
-                return (IMessagePackFormatter)Activator.CreateInstance(genericFormatterType.MakeGenericType(enumType), args)!;
+                // Without arguments, the overload that takes only a type is cheaper because it does not have to search for a matching constructor.
+                Type formatterType = genericFormatterType.MakeGenericType(enumType);
+                return (IMessagePackFormatter)(args.Length == 0 ? Activator.CreateInstance(formatterType) : Activator.CreateInstance(formatterType, args))!;
             }
             catch (TargetInvocationException ex) when (ex.InnerException is not null)
             {

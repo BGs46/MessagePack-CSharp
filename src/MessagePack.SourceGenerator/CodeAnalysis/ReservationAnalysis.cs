@@ -23,11 +23,11 @@ internal sealed class ReservationAnalysis
 {
     private readonly INamedTypeSymbol type;
     private readonly ReferenceSymbols typeReferences;
-    private readonly bool generatesMapModeFormatters;
+    private readonly Lazy<bool> generatesMapModeFormatters;
     private readonly Action<Diagnostic> reportDiagnostic;
     private readonly CancellationToken cancellationToken;
 
-    private ReservationAnalysis(INamedTypeSymbol type, ReferenceSymbols typeReferences, bool generatesMapModeFormatters, Action<Diagnostic> reportDiagnostic, CancellationToken cancellationToken)
+    private ReservationAnalysis(INamedTypeSymbol type, ReferenceSymbols typeReferences, Lazy<bool> generatesMapModeFormatters, Action<Diagnostic> reportDiagnostic, CancellationToken cancellationToken)
     {
         this.type = type;
         this.typeReferences = typeReferences;
@@ -41,10 +41,10 @@ internal sealed class ReservationAnalysis
     /// </summary>
     /// <param name="type">The type definition to analyze.</param>
     /// <param name="typeReferences">The well-known symbols. The attributes that are missing from the referenced version of MessagePack.Annotations are skipped.</param>
-    /// <param name="generatesMapModeFormatters">Whether the project has a source generated resolver with <c>UseMapMode = true</c>.</param>
+    /// <param name="generatesMapModeFormatters">Whether the project has a source generated resolver with <c>UseMapMode = true</c>. It is evaluated only for types with reservations.</param>
     /// <param name="reportDiagnostic">Receives the diagnostics.</param>
     /// <param name="cancellationToken">A cancellation token.</param>
-    internal static void Analyze(INamedTypeSymbol type, ReferenceSymbols typeReferences, bool generatesMapModeFormatters, Action<Diagnostic> reportDiagnostic, CancellationToken cancellationToken)
+    internal static void Analyze(INamedTypeSymbol type, ReferenceSymbols typeReferences, Lazy<bool> generatesMapModeFormatters, Action<Diagnostic> reportDiagnostic, CancellationToken cancellationToken)
     {
         ReservationAnalysis analysis = new(type, typeReferences, generatesMapModeFormatters, reportDiagnostic, cancellationToken);
         switch (type.TypeKind)
@@ -385,9 +385,9 @@ internal sealed class ReservationAnalysis
     /// Checks whether a type has a source generated formatter that uses map mode because of the options of the resolver.
     /// </summary>
     private bool HasMapModeFormatter(INamedTypeSymbol serializedType)
-        => this.generatesMapModeFormatters
-        && GetAttributes(serializedType, this.typeReferences.MessagePackObjectAttribute).FirstOrDefault() is { } contractAttribute // must not be inherited
-        && contractAttribute.GetSingleNamedArgumentValue(Constants.SuppressSourceGenerationPropertyName) is not true;
+        => GetAttributes(serializedType, this.typeReferences.MessagePackObjectAttribute).FirstOrDefault() is { } contractAttribute // must not be inherited
+        && contractAttribute.GetSingleNamedArgumentValue(Constants.SuppressSourceGenerationPropertyName) is not true
+        && this.generatesMapModeFormatters.Value;
 
     /// <summary>
     /// Gets the keys that the members of a type are serialized with.
