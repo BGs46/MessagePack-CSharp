@@ -67,6 +67,9 @@
     <Compile Include="..\..\src\MessagePack\Internal\ReflectionExtensions.cs">
       <Link>Code\ReflectionExtensions.cs</Link>
     </Compile>
+    <Compile Include="..\..\src\MessagePack\Internal\ReservationValidator.cs">
+      <Link>Code\ReservationValidator.cs</Link>
+    </Compile>
     <Compile Include="..\..\src\MessagePack\Internal\UnsafeMemory.cs">
       <Link>Code\UnsafeMemory.cs</Link>
     </Compile>

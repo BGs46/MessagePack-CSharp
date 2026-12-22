@@ -85,6 +85,8 @@ namespace MessagePack.Resolvers
 
         private static TypeInfo BuildType(Type enumType, bool allowPrivate)
         {
+            ReservationValidator.ValidateEnum(enumType, ignoreCase: false);
+
             Type underlyingType = Enum.GetUnderlyingType(enumType);
             Type formatterType = typeof(IMessagePackFormatter<>).MakeGenericType(enumType);
 

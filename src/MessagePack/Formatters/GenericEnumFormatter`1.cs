@@ -20,6 +20,8 @@ namespace MessagePack.Formatters
 
         public GenericEnumFormatter()
         {
+            ReservationValidator.ValidateEnum(typeof(T), ignoreCase: false);
+
             var underlyingType = typeof(T).GetEnumUnderlyingType();
             switch (Type.GetTypeCode(underlyingType))
             {

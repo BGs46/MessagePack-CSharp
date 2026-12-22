@@ -277,7 +277,7 @@ namespace MessagePack.Internal
             }
             else if (t.IsEnum)
             {
-                return CreateInstance(typeof(GenericEnumFormatter<>), new[] { t });
+                return ResolverUtilities.ActivateEnumFormatter(typeof(GenericEnumFormatter<>), t);
             }
             else
             {

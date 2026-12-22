@@ -3,6 +3,7 @@
 
 using System;
 using System.Reflection;
+using System.Runtime.ExceptionServices;
 using MessagePack.Formatters;
 
 namespace MessagePack.Internal
@@ -29,6 +30,30 @@ namespace MessagePack.Internal
             else
             {
                 return (IMessagePackFormatter)Activator.CreateInstance(formatterType, args)!;
+            }
+        }
+
+        /// <summary>
+        /// Creates a generic formatter for an enum type.
+        /// </summary>
+        /// <param name="genericFormatterType">The generic type definition of the formatter.</param>
+        /// <param name="enumType">The enum to be formatted.</param>
+        /// <param name="args">The arguments to pass to the formatter's constructor.</param>
+        /// <returns>The formatter.</returns>
+        /// <remarks>
+        /// The constructors of these formatters throw when the enum reuses a reserved value or name.
+        /// This method lets that exception through without wrapping it in a <see cref="TargetInvocationException"/>, so users see the relevant message.
+        /// </remarks>
+        internal static IMessagePackFormatter ActivateEnumFormatter(Type genericFormatterType, Type enumType, params object?[] args)
+        {
+            try
+            {
+                return (IMessagePackFormatter)Activator.CreateInstance(genericFormatterType.MakeGenericType(enumType), args)!;
+            }
+            catch (TargetInvocationException ex) when (ex.InnerException is not null)
+            {
+                ExceptionDispatchInfo.Capture(ex.InnerException).Throw();
+                throw; // unreachable
             }
         }
 

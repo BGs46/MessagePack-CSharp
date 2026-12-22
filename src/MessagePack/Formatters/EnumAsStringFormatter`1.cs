@@ -40,6 +40,7 @@ namespace MessagePack.Formatters
             StringComparer stringComparer = ignoreCase ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
 
             var type = typeof(T);
+            ReservationValidator.ValidateEnum(type, ignoreCase);
 
             this.isFlags = type.GetCustomAttribute<FlagsAttribute>() is object;
             var fields = type.GetFields(BindingFlags.DeclaredOnly | BindingFlags.Public | BindingFlags.Static);

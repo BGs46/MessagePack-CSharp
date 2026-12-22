@@ -66,7 +66,7 @@ namespace MessagePack.Resolvers
                     return;
                 }
 
-                Formatter = (IMessagePackFormatter<T>)Activator.CreateInstance(typeof(EnumAsStringFormatter<>).MakeGenericType(typeof(T)))!;
+                Formatter = (IMessagePackFormatter<T>)ResolverUtilities.ActivateEnumFormatter(typeof(EnumAsStringFormatter<>), typeof(T));
             }
         }
     }

@@ -123,6 +123,8 @@ namespace MessagePack.Resolvers
                 }
             }
 
+            ReservationValidator.ValidateUnionKeys(type, unionAttrs);
+
             MessagePackEventSource.Instance.FormatterDynamicallyGeneratedStart();
             try
             {

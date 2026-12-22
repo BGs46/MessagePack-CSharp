@@ -1833,6 +1833,11 @@ namespace MessagePack.Internal
             }
 
             var membersArray = members.Where(m => m.IsExplicitContract || m.IsWrittenByConstructor || m.IsWritable).ToArray();
+
+            // Only the members that will actually be serialized matter.
+            // For example, a contractless type may keep a removed member's name for a read-only property.
+            ReservationValidator.ValidateMemberKeys(type, isIntKey, membersArray);
+
             foreach (var member in membersArray)
             {
                 if (IsOptimizeTargetType(member.Type))
