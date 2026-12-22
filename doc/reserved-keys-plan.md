@@ -1,6 +1,6 @@
 # Reserved keys: proposal and implementation plan
 
-- **Status:** Draft, not yet proposed upstream
+- **Status:** Proposed upstream as an issue on `Cysharp/MessagePack-CSharp`; waiting for maintainer feedback
 - **Branch:** `claude/custom-callbacks-understanding-by11id`
 - **Code references:** line numbers are as of commit `c633b45` and will drift
 
