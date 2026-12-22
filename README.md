@@ -589,7 +589,8 @@ Reservations only add validation. They never change the serialized form, so ther
 Consider recording the type and name of the member, where its data went, and the date.
 
 A reservation applies to the type with the attribute and to all types that derive from it.
-Reserve a string key with `[ReservedKey("email")]`. If the names of members are used as keys, i.e. with `[MessagePackObject(keyAsPropertyName: true)]` or a contractless resolver, reserve the name of the member.
+Reserve a string key with `[ReservedKey("email")]`. If the names of members are used as keys, i.e. with `[MessagePackObject(keyAsPropertyName: true)]`, a contractless resolver or `[GeneratedMessagePackResolver(UseMapMode = true)]`, reserve the name of the member.
+With `UseMapMode`, also reserve its integer key if the type may be serialized by a formatter that is created at runtime, because those ignore this setting.
 
 ### Reserved union keys
 
@@ -648,8 +649,6 @@ If enums are serialized as names, deserializing a removed name throws an excepti
 The [analyzer](#analyzer) checks reservations at compile time, but only in C#.
 The resolvers that create formatters at runtime (`DynamicObjectResolver`, `DynamicUnionResolver`, their contractless and private variants, and the enum resolvers) check them too, and throw an exception when they create the formatter.
 This covers languages without the analyzer, such as VB and F#. Source generated formatters are not checked at runtime.
-
-The analyzer does not know about `[GeneratedMessagePackResolver(UseMapMode = true)]`, so it does not find members that are serialized by name only because of that setting. Use `[MessagePackObject(keyAsPropertyName: true)]` on types with reserved names instead.
 
 ## Dynamic (Untyped) Deserialization
 

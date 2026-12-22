@@ -440,7 +440,8 @@ public class MsgPack00xMessagePackAnalyzer : DiagnosticAnalyzer
                 AnalyzerOptions options = new AnalyzerOptions()
                     .WithFormatterTypes(ImmutableArray<FormattableType>.Empty, formatterTypes)
                     .WithAssemblyAttributes(context.Compilation.Assembly.GetAttributes(), context.CancellationToken);
-                context.RegisterSymbolAction(context => this.AnalyzeSymbol(context, typeReferences, options), SymbolKind.NamedType);
+                bool generatesMapModeFormatters = UsesMapMode(context.Compilation.Assembly.GlobalNamespace, context.CancellationToken);
+                context.RegisterSymbolAction(context => this.AnalyzeSymbol(context, typeReferences, options, generatesMapModeFormatters), SymbolKind.NamedType);
                 context.RegisterSymbolStartAction(context => SymbolStartAction(context, typeReferences, options), SymbolKind.NamedType);
             }
         });
@@ -490,7 +491,14 @@ public class MsgPack00xMessagePackAnalyzer : DiagnosticAnalyzer
         }
     }
 
-    private void AnalyzeSymbol(SymbolAnalysisContext context, ReferenceSymbols typeReferences, AnalyzerOptions options)
+    /// <summary>
+    /// Checks whether any resolver in the compilation is source generated with <c>UseMapMode = true</c>.
+    /// </summary>
+    private static bool UsesMapMode(INamespaceOrTypeSymbol container, CancellationToken cancellationToken)
+        => (container is INamedTypeSymbol && AnalyzerUtilities.ParseGeneratorAttribute(container.GetAttributes(), container, cancellationToken) is { Generator.Formatters.UsesMapMode: true })
+        || container.GetMembers().OfType<INamespaceOrTypeSymbol>().Any(member => UsesMapMode(member, cancellationToken));
+
+    private void AnalyzeSymbol(SymbolAnalysisContext context, ReferenceSymbols typeReferences, AnalyzerOptions options, bool generatesMapModeFormatters)
     {
         INamedTypeSymbol declaredSymbol = (INamedTypeSymbol)context.Symbol;
         QualifiedNamedTypeName typeName = new(declaredSymbol, ImmutableStack<GenericTypeParameterInfo>.Empty);
@@ -518,7 +526,7 @@ public class MsgPack00xMessagePackAnalyzer : DiagnosticAnalyzer
                 break;
         }
 
-        ReservationAnalysis.Analyze(declaredSymbol, typeReferences, options, context.ReportDiagnostic, context.CancellationToken);
+        ReservationAnalysis.Analyze(declaredSymbol, typeReferences, generatesMapModeFormatters, context.ReportDiagnostic, context.CancellationToken);
     }
 
     private IEnumerable<FormatterDescriptor> SearchForFormatters(INamespaceOrTypeSymbol container)

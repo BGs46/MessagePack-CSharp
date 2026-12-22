@@ -114,6 +114,127 @@ public class MsgPack019ReservedKeyTests
     }
 
     [Fact]
+    public async Task MapModeResolver()
+    {
+        // Source generated formatters use the names of members, and formatters that are created at runtime use the integer keys.
+        await VerifyAsync(
+            """
+            using MessagePack;
+
+            namespace Resolvers
+            {
+                internal class Outer
+                {
+                    [GeneratedMessagePackResolver(UseMapMode = true)]
+                    internal partial class MyResolver { }
+                }
+            }
+
+            [MessagePackObject]
+            [ReservedKey("Phone", Reason = "removed")]
+            [ReservedKey(1)]
+            public class Contact
+            {
+                [Key(0)] public string {|#0:Phone|} { get; set; }
+                [Key(1)] public string {|#1:Fax|};
+            }
+
+            [MessagePackObject]
+            [ReservedKey("mail")]
+            [ReservedKey("Phone")]
+            public class StringKeys
+            {
+                [Key("mail")] public string {|#2:Address|} { get; set; }
+                [Key("tel")] public string Phone { get; set; } // The key replaces the name.
+            }
+            """,
+            Reused("Member key \"Phone\"", "Contact", " (removed)"),
+            Reused("Member key 1", "Contact", location: 1),
+            Reused("Member key \"mail\"", "StringKeys", location: 2));
+    }
+
+    [Fact]
+    public async Task MapModeResolver_NonPublicMembers()
+    {
+        await VerifyAsync(
+            """
+            using MessagePack;
+
+            [GeneratedMessagePackResolver(UseMapMode = true)]
+            internal partial class MyResolver { }
+
+            [{|MsgPack015:MessagePackObject|}]
+            [ReservedKey("Phone")]
+            public class IgnoresInternal
+            {
+                [Key(0)] internal string Phone { get; set; }
+            }
+
+            [MessagePackObject(AllowPrivate = true)]
+            [ReservedKey("Phone")]
+            public class IncludesInternal
+            {
+                [Key(0)] internal string {|MsgPack019:Phone|} { get; set; }
+            }
+            """);
+    }
+
+    [Fact]
+    public async Task MapModeResolver_TypesWithoutGeneratedFormatter()
+    {
+        // These are only serialized by formatters that are created at runtime, which use the integer keys.
+        await VerifyAsync(
+            """
+            using MessagePack;
+
+            [GeneratedMessagePackResolver(UseMapMode = true)]
+            internal partial class MyResolver { }
+
+            [MessagePackObject(SuppressSourceGeneration = true)]
+            [{|#0:ReservedKey("Phone")|}]
+            [ReservedKey(1)]
+            public class Suppressed
+            {
+                [Key(0)] public string Phone { get; set; }
+                [Key(1)] public string {|#1:Fax|} { get; set; }
+            }
+
+            [MessagePackObject]
+            [ReservedKey("Phone")]
+            public class Base { }
+
+            public class InheritsAttribute : Base
+            {
+                [Key(0)] public string Phone { get; set; }
+            }
+            """,
+            VerifyCS.Diagnostic(MsgPack00xMessagePackAnalyzer.ReservedKeyTypeMismatch).WithLocation(0).WithArguments("Member key \"Phone\"", "Suppressed", "integer"),
+            Reused("Member key 1", "Suppressed", location: 1));
+    }
+
+    [Theory]
+    [InlineData("[GeneratedMessagePackResolver]")]
+    [InlineData("[GeneratedMessagePackResolver(UseMapMode = false)]")]
+    public async Task ResolverWithoutMapMode(string resolverAttribute)
+    {
+        await VerifyAsync(
+            $$"""
+            using MessagePack;
+
+            {{resolverAttribute}}
+            internal partial class MyResolver { }
+
+            [MessagePackObject]
+            [{|#0:ReservedKey("Phone")|}]
+            public class Contact
+            {
+                [Key(0)] public string Phone { get; set; }
+            }
+            """,
+            VerifyCS.Diagnostic(MsgPack00xMessagePackAnalyzer.ReservedKeyTypeMismatch).WithLocation(0).WithArguments("Member key \"Phone\"", "Contact", "integer"));
+    }
+
+    [Fact]
     public async Task OldMemberStillPresent()
     {
         await VerifyAsync(

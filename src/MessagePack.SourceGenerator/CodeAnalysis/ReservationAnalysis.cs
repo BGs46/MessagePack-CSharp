@@ -23,15 +23,15 @@ internal sealed class ReservationAnalysis
 {
     private readonly INamedTypeSymbol type;
     private readonly ReferenceSymbols typeReferences;
-    private readonly AnalyzerOptions options;
+    private readonly bool generatesMapModeFormatters;
     private readonly Action<Diagnostic> reportDiagnostic;
     private readonly CancellationToken cancellationToken;
 
-    private ReservationAnalysis(INamedTypeSymbol type, ReferenceSymbols typeReferences, AnalyzerOptions options, Action<Diagnostic> reportDiagnostic, CancellationToken cancellationToken)
+    private ReservationAnalysis(INamedTypeSymbol type, ReferenceSymbols typeReferences, bool generatesMapModeFormatters, Action<Diagnostic> reportDiagnostic, CancellationToken cancellationToken)
     {
         this.type = type;
         this.typeReferences = typeReferences;
-        this.options = options;
+        this.generatesMapModeFormatters = generatesMapModeFormatters;
         this.reportDiagnostic = reportDiagnostic;
         this.cancellationToken = cancellationToken;
     }
@@ -41,12 +41,12 @@ internal sealed class ReservationAnalysis
     /// </summary>
     /// <param name="type">The type definition to analyze.</param>
     /// <param name="typeReferences">The well-known symbols. The attributes that are missing from the referenced version of MessagePack.Annotations are skipped.</param>
-    /// <param name="options">The analyzer options.</param>
+    /// <param name="generatesMapModeFormatters">Whether the project has a source generated resolver with <c>UseMapMode = true</c>.</param>
     /// <param name="reportDiagnostic">Receives the diagnostics.</param>
     /// <param name="cancellationToken">A cancellation token.</param>
-    internal static void Analyze(INamedTypeSymbol type, ReferenceSymbols typeReferences, AnalyzerOptions options, Action<Diagnostic> reportDiagnostic, CancellationToken cancellationToken)
+    internal static void Analyze(INamedTypeSymbol type, ReferenceSymbols typeReferences, bool generatesMapModeFormatters, Action<Diagnostic> reportDiagnostic, CancellationToken cancellationToken)
     {
-        ReservationAnalysis analysis = new(type, typeReferences, options, reportDiagnostic, cancellationToken);
+        ReservationAnalysis analysis = new(type, typeReferences, generatesMapModeFormatters, reportDiagnostic, cancellationToken);
         switch (type.TypeKind)
         {
             case TypeKind.Class:
@@ -160,10 +160,14 @@ internal sealed class ReservationAnalysis
 
         // When neither attribute is present, the type may be serialized in a mode we cannot know,
         // or it may be the base of types that define their own mode.
-        bool? usesIntKeys =
-            this.GetContractKind(this.type, out _) is ContractKind.None ? null :
-            memberKeys.Length > 0 ? memberKeys[0].IntKey is not null :
-            null;
+        // In map mode, a type with integer keys is serialized with either those or the names of its members.
+        bool mayUseBothKeyTypes = this.GetContractKind(this.type, out _) switch
+        {
+            ContractKind.None => true,
+            ContractKind.KeyAttributes => this.HasMapModeFormatter(this.type),
+            _ => false,
+        };
+        bool? usesIntKeys = mayUseBothKeyTypes || memberKeys.Length == 0 ? null : memberKeys[0].IntKey is not null;
 
         bool isUnion = HasAttribute(this.type, this.typeReferences.UnionAttribute);
         HashSet<int> knownUnionKeys = new(
@@ -371,11 +375,19 @@ internal sealed class ReservationAnalysis
         contractAttribute = EnumerateSelfAndBaseTypes(serializedType).SelectMany(t => GetAttributes(t, this.typeReferences.MessagePackObjectAttribute)).FirstOrDefault();
         if (contractAttribute is not null)
         {
-            return this.options.Generator.Formatters.UsesMapMode || GetFirstArgument(contractAttribute) is true ? ContractKind.MemberNames : ContractKind.KeyAttributes;
+            return GetFirstArgument(contractAttribute) is true ? ContractKind.MemberNames : ContractKind.KeyAttributes;
         }
 
         return HasAttribute(serializedType, this.typeReferences.DataContractAttribute) ? ContractKind.DataContract : ContractKind.None;
     }
+
+    /// <summary>
+    /// Checks whether a type has a source generated formatter that uses map mode because of the options of the resolver.
+    /// </summary>
+    private bool HasMapModeFormatter(INamedTypeSymbol serializedType)
+        => this.generatesMapModeFormatters
+        && GetAttributes(serializedType, this.typeReferences.MessagePackObjectAttribute).FirstOrDefault() is { } contractAttribute // must not be inherited
+        && contractAttribute.GetSingleNamedArgumentValue(Constants.SuppressSourceGenerationPropertyName) is not true;
 
     /// <summary>
     /// Gets the keys that the members of a type are serialized with.
@@ -391,6 +403,7 @@ internal sealed class ReservationAnalysis
     {
         ContractKind contractKind = this.GetContractKind(serializedType, out AttributeData? contractAttribute);
         bool allowPrivate = contractAttribute?.GetSingleNamedArgumentValue(Constants.AllowPrivatePropertyName) is true;
+        bool hasMapModeFormatter = this.HasMapModeFormatter(serializedType);
 
         foreach (ISymbol member in serializedType.GetAllMembers())
         {
@@ -405,9 +418,12 @@ internal sealed class ReservationAnalysis
             switch (contractKind)
             {
                 case ContractKind.KeyAttributes:
-                    if (key is not null)
+                    // In map mode, source generated formatters use the names of members that have no string key.
+                    // Formatters that are created at runtime do not know about this setting and use the integer keys, so either may be in use.
+                    string? name = hasMapModeFormatter && (allowPrivate || member.DeclaredAccessibility == Accessibility.Public) ? member.Name : null;
+                    if (key is not null || name is not null)
                     {
-                        yield return new MemberKey(member, key as int?, key as string);
+                        yield return new MemberKey(member, key as int?, key as string ?? name);
                     }
 
                     break;

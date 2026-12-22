@@ -118,6 +118,36 @@ public class MsgPack020IneffectiveReservationTests
     }
 
     [Fact]
+    public async Task KeyTypeInMapMode()
+    {
+        // Names and integer keys are both used for the first type, depending on which formatter is used.
+        await VerifyAsync(
+            """
+            using MessagePack;
+
+            [GeneratedMessagePackResolver(UseMapMode = true)]
+            internal partial class MyResolver { }
+
+            [MessagePackObject]
+            [ReservedKey(1)]
+            [ReservedKey("Phone")]
+            public class IntKeys
+            {
+                [Key(0)] public int A { get; set; }
+            }
+
+            [MessagePackObject(true)]
+            [{|#0:ReservedKey(1)|}]
+            [ReservedKey("Phone")]
+            public class MemberNames
+            {
+                public int A { get; set; }
+            }
+            """,
+            Expect(MsgPack00xMessagePackAnalyzer.ReservedKeyTypeMismatch, 0, "Member key 1", "MemberNames", "string"));
+    }
+
+    [Fact]
     public async Task ReservedUnionKeyWithoutUnion()
     {
         await VerifyAsync(

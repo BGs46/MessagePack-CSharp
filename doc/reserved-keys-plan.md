@@ -526,7 +526,7 @@ Use one PR with separate commits for attributes, runtime checks, analyzer, tests
 - **A `[ReservedKey]` on a union base isn't reported as a mix-up (`MsgPack020`) in more cases:** when the base inherits members with integer keys, or when the union key is in use or already reserved. The code fix would be wrong in those cases.
 - **Reserved enum values that are out of range never match a member,** on either code path. They're only reported as `MsgPack020`.
 - **Qualified keys** of members hidden with `new` in contractless types are checked at runtime only.
-- **`[GeneratedMessagePackResolver(UseMapMode = true)]`** isn't known to any of the analyzer's rules, so reserved names aren't checked for types that depend on it. Source-generated formatters have no runtime check, so there's no protection in this case.
+- **`[GeneratedMessagePackResolver(UseMapMode = true)]` is taken into account.** If the project has such a resolver, members with integer keys are checked by both key and name, because source-generated formatters write the name and the runtime formatters write the key. Only the reservation rules know about this setting. The existing rules still don't, so `MsgPack004` requires `[Key]` on every member even in map mode.
 
 ## Risks
 
