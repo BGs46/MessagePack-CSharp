@@ -16,7 +16,13 @@ public record ReferenceSymbols(
     INamedTypeSymbol? MessagePackFormatter,
     INamedTypeSymbol? MessagePackFormatterOfT,
     INamedTypeSymbol? IgnoreDataMemberAttribute,
-    INamedTypeSymbol IMessagePackSerializationCallbackReceiver)
+    INamedTypeSymbol IMessagePackSerializationCallbackReceiver,
+    INamedTypeSymbol? ReservedKeyAttribute,
+    INamedTypeSymbol? ReservedUnionKeyAttribute,
+    INamedTypeSymbol? ReservedEnumValueAttribute,
+    INamedTypeSymbol? DataContractAttribute,
+    INamedTypeSymbol? DataMemberAttribute,
+    INamedTypeSymbol? EnumMemberAttribute)
 {
     public static bool TryCreate(Compilation compilation, [NotNullWhen(true)] out ReferenceSymbols? instance)
     {
@@ -69,6 +75,15 @@ public record ReferenceSymbols(
             return false;
         }
 
+        // These are missing from older versions of MessagePack.Annotations, in which case we do not look for reservations.
+        INamedTypeSymbol? reservedKeyAttribute = compilation.GetTypeByMetadataName("MessagePack.ReservedKeyAttribute");
+        INamedTypeSymbol? reservedUnionKeyAttribute = compilation.GetTypeByMetadataName("MessagePack.ReservedUnionKeyAttribute");
+        INamedTypeSymbol? reservedEnumValueAttribute = compilation.GetTypeByMetadataName("MessagePack.ReservedEnumValueAttribute");
+
+        INamedTypeSymbol? dataContractAttribute = compilation.GetTypeByMetadataName("System.Runtime.Serialization.DataContractAttribute");
+        INamedTypeSymbol? dataMemberAttribute = compilation.GetTypeByMetadataName("System.Runtime.Serialization.DataMemberAttribute");
+        INamedTypeSymbol? enumMemberAttribute = compilation.GetTypeByMetadataName("System.Runtime.Serialization.EnumMemberAttribute");
+
         instance = new ReferenceSymbols(
             messagePackObjectAttribute,
             unionAttribute,
@@ -79,7 +94,13 @@ public record ReferenceSymbols(
             messageFormatter,
             messageFormatterOfT,
             ignoreDataMemberAttribute,
-            messagePackSerializationCallbackReceiver);
+            messagePackSerializationCallbackReceiver,
+            reservedKeyAttribute,
+            reservedUnionKeyAttribute,
+            reservedEnumValueAttribute,
+            dataContractAttribute,
+            dataMemberAttribute,
+            enumMemberAttribute);
         return true;
     }
 }

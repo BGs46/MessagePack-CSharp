@@ -29,6 +29,8 @@ public class MsgPack00xMessagePackAnalyzer : DiagnosticAnalyzer
     public const string AOTDerivedKeyId = "MsgPack016";
     public const string AOTInitPropertyId = "MsgPack017";
     public const string CollidingMemberNamesInForceMapModeId = "MsgPack018";
+    public const string ReservedKeyReusedId = "MsgPack019";
+    public const string IneffectiveReservationId = "MsgPack020";
 
     internal const string Category = "Usage";
 
@@ -39,8 +41,15 @@ public class MsgPack00xMessagePackAnalyzer : DiagnosticAnalyzer
     public const string IgnoreDataMemberShortName = "IgnoreDataMemberAttribute";
     public const string AllowPrivatePropertyName = "AllowPrivate";
 
+    /// <summary>
+    /// The name of a property on <see cref="Diagnostic.Properties"/> that is present when <c>[ReservedKey]</c> should probably be <c>[ReservedUnionKey]</c>.
+    /// </summary>
+    public const string ChangeToReservedUnionKeyPropertyName = "ChangeToReservedUnionKey";
+
     private const string InvalidMessagePackObjectTitle = "MessagePackObject validation";
     private const DiagnosticSeverity InvalidMessagePackObjectSeverity = DiagnosticSeverity.Error;
+
+    private const string IneffectiveReservationTitle = "Ineffective reservation";
 
     public static readonly DiagnosticDescriptor TypeMustBeMessagePackObject = new DiagnosticDescriptor(
         id: UseMessagePackObjectAttributeId,
@@ -311,6 +320,76 @@ public class MsgPack00xMessagePackAnalyzer : DiagnosticAnalyzer
         isEnabledByDefault: true,
         helpLinkUri: AnalyzerUtilities.GetHelpLink(CollidingMemberNamesInForceMapModeId));
 
+    public static readonly DiagnosticDescriptor ReservedKeyReused = new(
+        id: ReservedKeyReusedId,
+        title: "Reserved keys must not be reused",
+        category: Category,
+        messageFormat: "{0} is reserved on '{1}'{2}", // "Member key 3", type name, " (reason)" or empty
+        description: "Existing data may still contain a value from before the original member, union subtype or enum member was removed. That value would be deserialized as something unrelated if its key, value or name were reused.",
+        defaultSeverity: DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        helpLinkUri: AnalyzerUtilities.GetHelpLink(ReservedKeyReusedId));
+
+    public static readonly DiagnosticDescriptor DuplicateReservation = new(
+        id: IneffectiveReservationId,
+        title: IneffectiveReservationTitle,
+        category: Category,
+        messageFormat: "{0} is reserved more than once on '{1}'", // "Member key 3", type name
+        description: "Reserve each key, enum value and enum name only once.",
+        defaultSeverity: DiagnosticSeverity.Warning,
+        isEnabledByDefault: true,
+        helpLinkUri: AnalyzerUtilities.GetHelpLink(IneffectiveReservationId));
+
+    public static readonly DiagnosticDescriptor ReservedKeyTypeMismatch = new(
+        id: IneffectiveReservationId,
+        title: IneffectiveReservationTitle,
+        category: Category,
+        messageFormat: "{0} is reserved on '{1}', which uses {2} keys", // "Member key 3", type name, "integer" or "string"
+        description: "Reserve an integer key on a type with integer keys, and a string key on a type with string keys.",
+        defaultSeverity: DiagnosticSeverity.Warning,
+        isEnabledByDefault: true,
+        helpLinkUri: AnalyzerUtilities.GetHelpLink(IneffectiveReservationId));
+
+    public static readonly DiagnosticDescriptor ReservedKeyOnUnionBase = new(
+        id: IneffectiveReservationId,
+        title: IneffectiveReservationTitle,
+        category: Category,
+        messageFormat: "[ReservedKey({0})] on union base '{1}' reserves member key {0} for its subtypes, use [ReservedUnionKey({0})] to reserve union key {0}", // key, type name
+        description: "Use ReservedKeyAttribute to reserve the key of a removed member, and ReservedUnionKeyAttribute to reserve the key of a removed UnionAttribute.",
+        defaultSeverity: DiagnosticSeverity.Warning,
+        isEnabledByDefault: true,
+        helpLinkUri: AnalyzerUtilities.GetHelpLink(IneffectiveReservationId));
+
+    public static readonly DiagnosticDescriptor ReservedUnionKeyWithoutUnion = new(
+        id: IneffectiveReservationId,
+        title: IneffectiveReservationTitle,
+        category: Category,
+        messageFormat: "[ReservedUnionKey] has no effect on '{0}' because it has no [Union] attributes", // type name
+        description: "Use ReservedUnionKeyAttribute only on types with a UnionAttribute.",
+        defaultSeverity: DiagnosticSeverity.Warning,
+        isEnabledByDefault: true,
+        helpLinkUri: AnalyzerUtilities.GetHelpLink(IneffectiveReservationId));
+
+    public static readonly DiagnosticDescriptor ReservedEnumValueOutOfRange = new(
+        id: IneffectiveReservationId,
+        title: IneffectiveReservationTitle,
+        category: Category,
+        messageFormat: "Enum value {0} is reserved on '{1}', but it is outside the range of the underlying type '{2}'", // value, type name, underlying type
+        description: "No enum member can have this value, so the reservation protects nothing.",
+        defaultSeverity: DiagnosticSeverity.Warning,
+        isEnabledByDefault: true,
+        helpLinkUri: AnalyzerUtilities.GetHelpLink(IneffectiveReservationId));
+
+    public static readonly DiagnosticDescriptor ReservedEnumNameDiffersByCase = new(
+        id: IneffectiveReservationId,
+        title: IneffectiveReservationTitle,
+        category: Category,
+        messageFormat: "Enum name '{0}' is reserved on '{1}', but member '{2}' uses the same name with different casing", // reserved name, type name, member name
+        description: "A member whose name differs from a reserved name only by case is a conflict when names are deserialized by DynamicEnumAsStringIgnoreCaseResolver.",
+        defaultSeverity: DiagnosticSeverity.Warning,
+        isEnabledByDefault: true,
+        helpLinkUri: AnalyzerUtilities.GetHelpLink(IneffectiveReservationId));
+
     public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics { get; } = ImmutableArray.Create(
         TypeMustBeMessagePackObject,
         MessageFormatterMustBeMessagePackFormatter,
@@ -338,7 +417,14 @@ public class MsgPack00xMessagePackAnalyzer : DiagnosticAnalyzer
         InaccessibleDataType,
         NullableReferenceTypeFormatter,
         MessagePackObjectAllowPrivateRequired,
-        CollidingMemberNamesInForceMapMode);
+        CollidingMemberNamesInForceMapMode,
+        ReservedKeyReused,
+        DuplicateReservation,
+        ReservedKeyTypeMismatch,
+        ReservedKeyOnUnionBase,
+        ReservedUnionKeyWithoutUnion,
+        ReservedEnumValueOutOfRange,
+        ReservedEnumNameDiffersByCase);
 
     public override void Initialize(AnalysisContext context)
     {
@@ -431,6 +517,8 @@ public class MsgPack00xMessagePackAnalyzer : DiagnosticAnalyzer
                 TypeCollector.Collect(context.Compilation, options, typeReferences, context.ReportDiagnostic, declaredSymbol, context.CancellationToken);
                 break;
         }
+
+        ReservationAnalysis.Analyze(declaredSymbol, typeReferences, options, context.ReportDiagnostic, context.CancellationToken);
     }
 
     private IEnumerable<FormatterDescriptor> SearchForFormatters(INamespaceOrTypeSymbol container)
